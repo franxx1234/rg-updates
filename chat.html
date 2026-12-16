@@ -1,0 +1,536 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1, viewport-fit=cover">
+<meta name="theme-color" content="#0B1026">
+<title>Chat</title>
+<!--
+  A private chat page for a handheld console.
+  Open it with your private link (it ends in #t=...&k=...). The chat code,
+  the key and the name ride after the #, which browsers never send to any
+  server, and nothing private is in this file, so it is safe to keep in a
+  public repository.
+
+  Messages travel through ntfy.sh, locked: AES-256-CBC + HMAC-SHA256 with
+  the key from the link (the same lock-box as the console), so the relay
+  only sees scrambled bytes, and anything that doesn't unlock is ignored.
+  Each message is also sent again later (every 11 hours, for 3 days),
+  because ntfy.sh only keeps messages for about 12 hours and the console may
+  be off for a while. The console keeps only one copy and sends back a quiet
+  "delivered".
+-->
+<style>
+  :root {
+    --night:#0B1026; --navy:#141B3D; --indigo:#22306B; --violet:#3B2A7A; --gold:#FFC93C;
+    --amber:#FF9F1C; --green:#1FCB7A; --white:#F5F7FF; --mist:#AAB4E0; --dim:#6B76A8; --red:#FF4D6D; --pink:#FF8FD8;
+  }
+  * { box-sizing: border-box; }
+  html, body { height: 100%; margin: 0; }
+  body {
+    font: 16px/1.4 system-ui, -apple-system, "Segoe UI", Roboto, sans-serif;
+    color: var(--white);
+    background: linear-gradient(180deg, var(--night), #2A1E5C) fixed;
+    display: flex; flex-direction: column;
+  }
+  header {
+    display: flex; align-items: center; gap: 12px; padding: 12px 16px;
+    background: rgba(0,0,0,.3); border-bottom: 2px solid rgba(255,201,60,.6);
+  }
+  header .star { color: var(--gold); font-size: 26px; text-shadow: 0 0 12px rgba(255,201,60,.7); }
+  header h1 { margin: 0; font-size: 20px; letter-spacing: .3px; }
+  header small { display: block; color: var(--mist); font-size: 11px; letter-spacing: 1.5px; }
+  header .status { margin-left: auto; font-size: 13px; color: var(--mist); white-space: nowrap; }
+  header .status::before { content: "●"; margin-right: 6px; color: var(--status, var(--mist)); }
+  header button.icon { background: none; border: 0; color: var(--mist); font-size: 20px; cursor: pointer; padding: 4px 6px; }
+  main { flex: 1; overflow-y: auto; padding: 12px 14px 20px; }
+  .day { text-align: center; margin: 14px 0 8px; }
+  .day span { background: rgba(11,16,38,.7); color: var(--mist); font-size: 12px; font-weight: 700; padding: 3px 10px; border-radius: 10px; }
+  .msg { max-width: min(78%, 480px); margin: 8px 0; padding: 8px 12px 10px; border-radius: 14px; position: relative; word-wrap: break-word; }
+  .msg .head { font-size: 12px; opacity: .8; margin-bottom: 2px; display: flex; gap: 8px; align-items: center; }
+  .msg.them { background: var(--indigo); }
+  .msg.them .head { color: var(--mist); }
+  .msg.me { background: var(--gold); color: var(--night); margin-left: auto; }
+  .msg.me .head { color: #5A4A1A; }
+  .msg .state { font-weight: 700; }
+  .msg .state.sent { color: #127A47; }
+  .msg .state.delivered { color: #0B6E3C; }
+  .msg .state.waiting { color: #9A4A00; }
+  .msg .state.failed { color: #B3002D; }
+  .msg button.retry { font: inherit; font-size: 12px; border: 0; border-radius: 8px; padding: 2px 8px; background: var(--night); color: var(--gold); cursor: pointer; }
+  .voice { display: flex; align-items: center; gap: 10px; min-width: 200px; }
+  .voice button { width: 36px; height: 36px; border-radius: 50%; border: 0; cursor: pointer; font-size: 15px; flex: none; }
+  .them .voice button { background: var(--gold); color: var(--night); }
+  .me .voice button { background: var(--night); color: var(--gold); }
+  .voice .bars { flex: 1; height: 22px; background: repeating-linear-gradient(90deg, currentColor 0 3px, transparent 3px 6px); opacity: .45; border-radius: 2px;
+                 -webkit-mask: linear-gradient(180deg, transparent 0 20%, #000 20% 80%, transparent 80%); mask: linear-gradient(180deg, transparent 0 20%, #000 20% 80%, transparent 80%); }
+  .empty { text-align: center; color: var(--mist); margin-top: 18vh; }
+  .empty .big { font-size: 22px; color: var(--white); font-weight: 700; margin: 10px 0 4px; }
+  footer { padding: 10px 12px calc(10px + env(safe-area-inset-bottom)); background: rgba(0,0,0,.35); border-top: 1px solid rgba(255,255,255,.06); }
+  .compose { display: flex; gap: 8px; align-items: flex-end; }
+  textarea {
+    flex: 1; resize: none; font: inherit; color: var(--white); background: var(--navy); border: 2px solid var(--indigo);
+    border-radius: 14px; padding: 10px 12px; min-height: 46px; max-height: 120px; outline: none;
+  }
+  textarea:focus { border-color: var(--gold); }
+  .btn { border: 0; border-radius: 14px; height: 46px; padding: 0 16px; font: inherit; font-weight: 700; cursor: pointer; }
+  .send { background: var(--green); color: var(--night); }
+  .mic { background: var(--violet); color: var(--white); width: 52px; padding: 0; font-size: 20px; touch-action: none; user-select: none; -webkit-user-select: none; }
+  .mic.rec { background: var(--red); animation: pulse 1s infinite; }
+  @keyframes pulse { 50% { box-shadow: 0 0 0 8px rgba(255,77,109,.25); } }
+  .hint { font-size: 12px; color: var(--mist); margin-top: 6px; min-height: 16px; }
+  .hint.warn { color: var(--amber); }
+  .panel { max-width: 520px; margin: 8vh auto; background: var(--navy); border: 2px solid var(--indigo); border-radius: 16px; padding: 20px; }
+  .panel h2 { margin-top: 0; color: var(--gold); }
+  .panel code { background: var(--night); padding: 2px 6px; border-radius: 6px; color: var(--gold); word-break: break-all; }
+  .panel input { width: 100%; font: inherit; padding: 10px; border-radius: 10px; border: 2px solid var(--indigo); background: var(--night); color: var(--white); }
+  .panel .btn { background: var(--gold); color: var(--night); margin-top: 12px; }
+  .panel .btn.secondary { background: var(--indigo); color: var(--white); }
+  .credit { text-align: center; color: var(--dim); font-size: 11px; padding: 6px; }
+  [hidden] { display: none !important; }
+</style>
+</head>
+<body>
+<header>
+  <span class="star">★</span>
+  <div><small>🔒 PRIVATE CHAT</small><h1 id="title">Chat</h1></div>
+  <span class="status" id="status">Starting…</span>
+  <button class="icon" id="settingsBtn" title="Settings" aria-label="Settings">⚙</button>
+</header>
+
+<main id="list"></main>
+
+<section id="setup" hidden>
+  <div class="panel">
+    <h2>Open your chat</h2>
+    <p>Paste your private chat link (the one that ends in <code>#t=…&amp;k=…</code>).</p>
+    <input id="codeInput" placeholder="…chat.html#t=…&amp;k=…">
+    <button class="btn" id="codeBtn">Open chat</button>
+  </div>
+</section>
+
+<section id="settings" hidden>
+  <div class="panel">
+    <h2>Settings</h2>
+    <p><b>Get a ping when <span class="them-name"></span> writes:</b> install the free <b>ntfy</b> app on your phone,
+      tap <b>+</b>, and subscribe to this topic (server <code id="serverName"></code>):</p>
+    <p><code id="notifyTopic"></code></p>
+    <p style="color:var(--mist);font-size:14px">🔒 Messages and voice notes are locked with the key in your link before
+      they leave this page. The relay (ntfy.sh) only sees scrambled bytes, and the ping says nothing except
+      that a message is waiting. Anyone with your link can read and write here, so keep it private.</p>
+    <button class="btn" id="closeSettings">Back to the chat</button>
+    <button class="btn secondary" id="forget">Forget this chat on this device</button>
+  </div>
+</section>
+
+<footer id="composer">
+  <div class="compose">
+    <textarea id="text" rows="1" maxlength="600" placeholder="Write a message…"></textarea>
+    <button class="btn mic" id="mic" title="Hold to record a voice note" aria-label="Voice note">🎤</button>
+    <button class="btn send" id="sendBtn">Send</button>
+  </div>
+  <div class="hint" id="hint">Hold 🎤 to record a voice note (or tap to start and tap again to send).</div>
+</footer>
+<div class="credit">🔒 Locked: only you and the console can read these messages.</div>
+
+<script>
+"use strict";
+// ---------------------------------------------------------------- settings
+const COPIES_EVERY_H = 11, COPIES = 6;          // resend at 11h, 22h ... 66h (ntfy.sh allows up to 3 days)
+const VOICE_RESEND_H = 2.5, VOICE_TRIES = 8;    // voice notes: files are kept only ~3 hours by ntfy.sh
+const POLL_S = 15, MAX_VOICE_S = 60, WAV_RATE = 11025;
+
+const hash = new URLSearchParams(location.hash.slice(1));
+let topic = hash.get("t") || localStorage.getItem("chat.topic") || "";
+let chatKey = hash.get("k") || localStorage.getItem("chat.key") || "";
+let them = hash.get("n") || localStorage.getItem("chat.name") || "Console";
+let server = (hash.get("s") || localStorage.getItem("chat.server") || "https://ntfy.sh").replace(/\/$/, "");
+const $ = (id) => document.getElementById(id);
+const key = (k) => "chat." + topic + "." + k;
+
+function validTopic(t) { return /^[A-Za-z0-9_-]{12,64}$/.test(t); }
+function validKey(k) { return /^[0-9a-fA-F]{128}$/.test(k); }
+
+// ---------------------------------------------------------------- the lock-box
+// Same as the console and tools/lockbox.py: AES-256-CBC (IV of zeros, 16 random
+// bytes in front of the data) followed by HMAC-SHA256 of all of that.
+let aesKey = null, macKey = null;
+async function useKey(hex) {
+  const b = new Uint8Array(hex.match(/../g).map((h) => parseInt(h, 16)));
+  aesKey = await crypto.subtle.importKey("raw", b.slice(0, 32), { name: "AES-CBC" }, false, ["encrypt", "decrypt"]);
+  macKey = await crypto.subtle.importKey("raw", b.slice(32, 64), { name: "HMAC", hash: "SHA-256" }, false, ["sign", "verify"]);
+}
+async function seal(bytes) {                     // Uint8Array -> Uint8Array
+  const plain = new Uint8Array(16 + bytes.length);
+  plain.set(crypto.getRandomValues(new Uint8Array(16))); plain.set(bytes, 16);
+  const ct = new Uint8Array(await crypto.subtle.encrypt({ name: "AES-CBC", iv: new Uint8Array(16) }, aesKey, plain));
+  const mac = new Uint8Array(await crypto.subtle.sign("HMAC", macKey, ct));
+  const out = new Uint8Array(ct.length + 32); out.set(ct); out.set(mac, ct.length);
+  return out;
+}
+async function unseal(box) {                     // Uint8Array -> Uint8Array, or null if not ours / damaged
+  if (box.length < 64 || (box.length - 32) % 16) return null;
+  const ct = box.slice(0, box.length - 32), mac = box.slice(box.length - 32);
+  if (!(await crypto.subtle.verify("HMAC", macKey, mac, ct))) return null;
+  try {
+    return new Uint8Array(await crypto.subtle.decrypt({ name: "AES-CBC", iv: new Uint8Array(16) }, aesKey, ct)).slice(16);
+  } catch (e) { return null; }
+}
+function toB64(bytes) { let s = ""; for (let i = 0; i < bytes.length; i += 8192) s += String.fromCharCode.apply(null, bytes.subarray(i, i + 8192)); return btoa(s); }
+function fromB64(s) { try { const b = atob(s); const u = new Uint8Array(b.length); for (let i = 0; i < b.length; i++) u[i] = b.charCodeAt(i); return u; } catch (e) { return null; } }
+async function sealText(t) { return toB64(await seal(new TextEncoder().encode(t))); }
+async function unsealText(s) { const b = fromB64(String(s || "").trim()); const p = b && (await unseal(b)); return p ? new TextDecoder().decode(p) : null; }
+
+// ---------------------------------------------------------------- storage
+let msgs = [];
+function load() { try { msgs = JSON.parse(localStorage.getItem(key("msgs")) || "[]"); } catch (e) { msgs = []; } }
+function save() { localStorage.setItem(key("msgs"), JSON.stringify(msgs)); }
+
+let dbp = null;
+function db() {
+  if (!dbp) dbp = new Promise((ok, bad) => {
+    const r = indexedDB.open("private-chat", 1);
+    r.onupgradeneeded = () => r.result.createObjectStore("voice");
+    r.onsuccess = () => ok(r.result);
+    r.onerror = () => bad(r.error);
+  });
+  return dbp;
+}
+async function putVoice(id, blob) {
+  const d = await db();
+  return new Promise((ok, bad) => { const t = d.transaction("voice", "readwrite"); t.objectStore("voice").put(blob, topic + "/" + id); t.oncomplete = ok; t.onerror = () => bad(t.error); });
+}
+async function getVoice(id) {
+  const d = await db();
+  return new Promise((ok, bad) => { const r = d.transaction("voice").objectStore("voice").get(topic + "/" + id); r.onsuccess = () => ok(r.result); r.onerror = () => bad(r.error); });
+}
+
+function newCid() {
+  const a = "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789";
+  let s = "j" + Date.now().toString(36);
+  const r = crypto.getRandomValues(new Uint8Array(6));
+  for (const b of r) s += a[b % a.length];
+  return s;
+}
+
+// ---------------------------------------------------------------- talking to ntfy
+async function publish(suffix, body, params, method) {
+  const q = new URLSearchParams(params).toString();
+  const r = await fetch(server + "/" + topic + suffix + (q ? "?" + q : ""), { method: method || "POST", body });
+  if (!r.ok) throw new Error("ntfy " + r.status);
+  return r.json().catch(() => ({}));
+}
+
+async function sendText(m) {
+  m.status = "sending"; render();
+  try {
+    const body = await sealText(m.text);   // each copy is locked the same way; the console keeps one
+    await publish("-c", body, { tags: "cid-" + m.cid });
+    m.status = m.status === "delivered" ? "delivered" : "sent";
+    m.lastSend = Date.now();
+    save(); render();
+    for (let k = 1; k <= COPIES; k++) {   // later copies, for when the console was off
+      await publish("-c", body, { tags: "cid-" + m.cid, delay: (k * COPIES_EVERY_H) + "h" }).catch(() => {});
+    }
+  } catch (e) {
+    m.status = "failed"; save(); render();
+  }
+}
+
+async function sendVoice(m) {
+  const blob = await getVoice(m.cid);
+  if (!blob) { m.status = "failed"; save(); render(); return; }
+  m.status = m.status === "delivered" ? "delivered" : "sending"; render();
+  try {
+    const locked = await seal(new Uint8Array(await blob.arrayBuffer()));
+    await publish("-c", locked, { tags: "cid-" + m.cid, filename: "v.bin" }, "PUT");
+    if (m.status !== "delivered") m.status = "sent";
+    m.lastSend = Date.now(); m.tries = (m.tries || 0) + 1;
+  } catch (e) {
+    if (m.status !== "delivered") m.status = "failed";
+  }
+  save(); render();
+}
+
+let polling = false, online = null, lastPoll = 0;
+async function poll() {
+  if (polling || !topic) return;
+  polling = true;
+  try {
+    const since = localStorage.getItem(key("since")) || "all";
+    const r = await fetch(server + "/" + topic + "-j/json?poll=1&since=" + encodeURIComponent(since));
+    if (!r.ok) throw new Error("ntfy " + r.status);
+    const lines = (await r.text()).split("\n").filter((l) => l.trim());
+    for (const line of lines) {
+      let m; try { m = JSON.parse(line); } catch (e) { continue; }
+      if (m.event !== "message") continue;
+      await receive(m);
+      localStorage.setItem(key("since"), m.id);
+    }
+    online = true;
+  } catch (e) {
+    online = false;
+  }
+  lastPoll = Date.now();
+  polling = false;
+  resendOld();
+  render();
+}
+
+async function receive(m) {
+  const tags = m.tags || [];
+  if (tags.includes("ack")) {                 // the console says: these arrived
+    const got = String(m.message || "").split(",");
+    for (const x of msgs) if (x.from === "me" && got.includes(x.cid)) x.status = "delivered";
+    save();
+    return;
+  }
+  const tag = tags.find((t) => t.startsWith("cid-"));
+  const cid = tag ? tag.slice(4) : "n" + m.id;
+  if (msgs.some((x) => x.cid === cid && x.from === "them")) return;
+  const item = { cid, from: "them", time: m.time };
+  if (m.attachment && m.attachment.url) {
+    item.voice = true;
+    try {
+      if (!m.attachment.url.startsWith(server + "/file/")) return;    // only files the relay itself keeps
+      const r = await fetch(m.attachment.url);
+      if (!r.ok) throw new Error("gone");
+      const wav = await unseal(new Uint8Array(await r.arrayBuffer()));
+      if (!wav) return;                                                // not locked with our key: ignore
+      await putVoice(cid, new Blob([wav], { type: "audio/wav" }));
+      item.secs = Math.max(1, Math.round((wav.length - 44) / WAV_RATE));
+    } catch (e) { item.missing = true; }
+  } else {
+    item.text = await unsealText(m.message);
+    if (item.text === null) return;                                    // not locked with our key: ignore
+  }
+  msgs.push(item);
+  msgs.sort((a, b) => a.time - b.time);
+  save();
+  newArrived = true;
+}
+
+// voice notes are not kept long by ntfy.sh: send again while not delivered
+function resendOld() {
+  const now = Date.now();
+  for (const m of msgs) {
+    if (m.from !== "me" || m.status === "delivered" || m.status === "sending") continue;
+    if (m.voice && (m.tries || 0) < VOICE_TRIES && m.lastSend && now - m.lastSend > VOICE_RESEND_H * 3600e3) sendVoice(m);
+    if (!m.voice && m.status === "sent" && now - m.lastSend > (COPIES * COPIES_EVERY_H + 12) * 3600e3) { m.status = "waiting"; save(); }
+  }
+}
+
+// ---------------------------------------------------------------- recording (WAV, so the console can play it)
+let rec = null;
+async function startRecording() {
+  if (rec) return;
+  try {
+    const stream = await navigator.mediaDevices.getUserMedia({ audio: { echoCancellation: true, noiseSuppression: true } });
+    const ctx = new (window.AudioContext || window.webkitAudioContext)();
+    const src = ctx.createMediaStreamSource(stream);
+    const proc = ctx.createScriptProcessor(4096, 1, 1);
+    const chunks = [];
+    proc.onaudioprocess = (e) => chunks.push(new Float32Array(e.inputBuffer.getChannelData(0)));
+    src.connect(proc); proc.connect(ctx.destination);
+    rec = { stream, ctx, src, proc, chunks, t0: Date.now() };
+    $("mic").classList.add("rec");
+    tickRec();
+  } catch (e) {
+    hint("The microphone could not be used: " + (e.message || e), true);
+  }
+}
+function tickRec() {
+  if (!rec) return;
+  const s = (Date.now() - rec.t0) / 1000;
+  hint("Recording… " + Math.floor(s) + " s  (let go or tap 🎤 to send, Esc to cancel)");
+  if (s >= MAX_VOICE_S) { stopRecording(true); return; }
+  setTimeout(tickRec, 250);
+}
+async function stopRecording(send) {
+  if (!rec) return;
+  const r = rec; rec = null;
+  $("mic").classList.remove("rec");
+  r.proc.disconnect(); r.src.disconnect(); r.stream.getTracks().forEach((t) => t.stop());
+  const rate = r.ctx.sampleRate; r.ctx.close();
+  const secs = (Date.now() - r.t0) / 1000;
+  if (!send) { hint("Voice note cancelled."); return; }
+  if (secs < 0.8) { hint("That was too short. Hold 🎤 down while you talk.", true); return; }
+  let n = 0; for (const c of r.chunks) n += c.length;
+  const all = new Float32Array(n); let p = 0; for (const c of r.chunks) { all.set(c, p); p += c.length; }
+  await queueVoice(all, rate);
+  hint("");
+}
+
+function encodeWav(samples, rate) {           // -> 8-bit mono WAV at 11025 Hz (small for slow internet)
+  const step = rate / WAV_RATE, n = Math.floor(samples.length / step);
+  let peak = 0.05; for (let i = 0; i < samples.length; i += 16) peak = Math.max(peak, Math.abs(samples[i]));
+  const gain = Math.min(4, 0.9 / peak);
+  const buf = new ArrayBuffer(44 + n), v = new DataView(buf);
+  const w = (o, s) => { for (let i = 0; i < s.length; i++) v.setUint8(o + i, s.charCodeAt(i)); };
+  w(0, "RIFF"); v.setUint32(4, 36 + n, true); w(8, "WAVE"); w(12, "fmt "); v.setUint32(16, 16, true);
+  v.setUint16(20, 1, true); v.setUint16(22, 1, true); v.setUint32(24, WAV_RATE, true); v.setUint32(28, WAV_RATE, true);
+  v.setUint16(32, 1, true); v.setUint16(34, 8, true); w(36, "data"); v.setUint32(40, n, true);
+  for (let i = 0; i < n; i++) {
+    const a = Math.floor(i * step), b = Math.min(samples.length, Math.floor((i + 1) * step));
+    let s = 0; for (let k = a; k < b; k++) s += samples[k]; s = (b > a ? s / (b - a) : samples[a] || 0) * gain;
+    s = Math.max(-1, Math.min(1, s));
+    v.setUint8(44 + i, Math.round(s * 127 + 128));
+  }
+  return new Blob([buf], { type: "audio/wav" });
+}
+
+async function queueVoice(samples, rate) {
+  const blob = encodeWav(samples, rate);
+  const m = { cid: newCid(), from: "me", time: Math.floor(Date.now() / 1000), voice: true,
+              secs: Math.max(1, Math.round((blob.size - 44) / WAV_RATE)), status: "sending" };
+  await putVoice(m.cid, blob);
+  msgs.push(m); save(); render(true);
+  sendVoice(m);
+}
+
+// ---------------------------------------------------------------- the page
+let newArrived = false, playing = null;
+function hint(t, warn) { $("hint").textContent = t || "Hold 🎤 to record a voice note (or tap to start and tap again to send)."; $("hint").classList.toggle("warn", !!warn); }
+
+function dayLabel(t) {
+  const d = new Date(t * 1000), now = new Date();
+  const y = new Date(now); y.setDate(now.getDate() - 1);
+  if (d.toDateString() === now.toDateString()) return "Today";
+  if (d.toDateString() === y.toDateString()) return "Yesterday";
+  return d.toLocaleDateString(undefined, { weekday: "long", day: "numeric", month: "long" });
+}
+function timeLabel(t) { return new Date(t * 1000).toLocaleTimeString(undefined, { hour: "numeric", minute: "2-digit" }); }
+const STATE = { sending: "Sending…", sent: "Sent ✓", delivered: "Delivered ✓✓", waiting: "Not delivered yet", failed: "Not sent" };
+
+function render(toBottom) {
+  const list = $("list");
+  const nearBottom = list.scrollHeight - list.scrollTop - list.clientHeight < 80;
+  list.innerHTML = "";
+  if (!msgs.length) {
+    list.innerHTML = '<div class="empty"><div style="font-size:40px;color:var(--gold)">★</div><div class="big">No messages yet</div><span></span></div>';
+    list.querySelector(".empty span").textContent = "Say hello to " + them + "! It goes straight to the console.";
+  }
+  let lastDay = "";
+  for (const m of msgs) {
+    const day = dayLabel(m.time);
+    if (day !== lastDay) { const d = document.createElement("div"); d.className = "day"; d.innerHTML = "<span></span>"; d.firstChild.textContent = day; list.appendChild(d); lastDay = day; }
+    const el = document.createElement("div");
+    el.className = "msg " + (m.from === "me" ? "me" : "them");
+    const head = document.createElement("div"); head.className = "head";
+    head.append((m.from === "me" ? "Me" : them) + "  " + timeLabel(m.time));
+    if (m.from === "me") {
+      const st = document.createElement("span"); st.className = "state " + m.status; st.textContent = STATE[m.status] || ""; head.append(st);
+      if (m.status === "failed" || m.status === "waiting") {
+        const b = document.createElement("button"); b.className = "retry"; b.textContent = "Send again";
+        b.onclick = () => (m.voice ? sendVoice(m) : sendText(m)); head.append(b);
+      }
+    }
+    el.append(head);
+    if (m.voice) {
+      const v = document.createElement("div"); v.className = "voice";
+      const b = document.createElement("button");
+      b.textContent = playing && playing.cid === m.cid ? "❚❚" : "▶";
+      b.onclick = () => togglePlay(m);
+      const bars = document.createElement("div"); bars.className = "bars";
+      const len = document.createElement("span"); len.textContent = m.missing ? "did not arrive" : "0:" + String(m.secs || 0).padStart(2, "0");
+      v.append(b, bars, len); el.append(v);
+    } else {
+      const t = document.createElement("div"); t.textContent = m.text; t.style.whiteSpace = "pre-wrap"; el.append(t);
+    }
+    list.appendChild(el);
+  }
+  if (toBottom || nearBottom) list.scrollTop = list.scrollHeight;
+  const st = $("status");
+  if (online === true) { st.textContent = "Connected"; st.style.setProperty("--status", "var(--green)"); }
+  else if (online === false) { st.textContent = "No internet"; st.style.setProperty("--status", "var(--amber)"); }
+}
+
+async function togglePlay(m) {
+  if (playing) { playing.audio.pause(); const was = playing.cid; playing = null; render(); if (was === m.cid) return; }
+  if (m.missing) return;
+  const blob = await getVoice(m.cid);
+  if (!blob) return;
+  const audio = new Audio(URL.createObjectURL(blob));
+  playing = { cid: m.cid, audio };
+  audio.onended = () => { playing = null; render(); };
+  audio.play().catch(() => { playing = null; render(); });
+  render();
+}
+
+function sendFromBox() {
+  const text = $("text").value.trim();
+  if (!text) return;
+  const m = { cid: newCid(), from: "me", time: Math.floor(Date.now() / 1000), text, status: "sending" };
+  msgs.push(m); save();
+  $("text").value = ""; grow();
+  render(true);
+  sendText(m);
+}
+function grow() { const t = $("text"); t.style.height = "auto"; t.style.height = Math.min(120, t.scrollHeight) + "px"; }
+
+async function openChat() {
+  $("setup").hidden = true; $("list").hidden = false; $("composer").hidden = false;
+  them = String(them).slice(0, 40);
+  localStorage.setItem("chat.topic", topic); localStorage.setItem("chat.key", chatKey);
+  localStorage.setItem("chat.name", them); localStorage.setItem("chat.server", server);
+  if (location.hash) history.replaceState(null, "", location.pathname + location.search);   // the key leaves the address bar
+  document.title = "Chat with " + them;
+  $("title").textContent = "Chat with " + them;
+  $("text").placeholder = "Write to " + them + "…";
+  for (const e of document.querySelectorAll(".them-name")) e.textContent = them;
+  $("notifyTopic").textContent = topic + "-p";
+  $("serverName").textContent = server.replace(/^https?:\/\//, "");
+  await useKey(chatKey);
+  load(); render(true); poll();
+}
+
+// buttons
+$("sendBtn").onclick = sendFromBox;
+$("text").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey) { e.preventDefault(); sendFromBox(); } });
+$("text").addEventListener("input", grow);
+let micDownAt = 0, micToggle = false;
+$("mic").addEventListener("pointerdown", (e) => {
+  e.preventDefault();
+  if (rec && micToggle) { micToggle = false; stopRecording(true); return; }
+  micDownAt = Date.now(); startRecording();
+});
+$("mic").addEventListener("pointerup", () => {
+  if (!rec && !micDownAt) return;
+  if (Date.now() - micDownAt < 400) { micToggle = true; micDownAt = 0; return; }   // a tap: keep recording until the next tap
+  micDownAt = 0;
+  if (!micToggle) stopRecording(true);
+});
+document.addEventListener("keydown", (e) => { if (e.key === "Escape" && rec) { micToggle = false; stopRecording(false); } });
+$("settingsBtn").onclick = () => { $("settings").hidden = false; $("list").hidden = true; $("composer").hidden = true; };
+$("closeSettings").onclick = () => { $("settings").hidden = true; $("list").hidden = false; $("composer").hidden = false; render(true); };
+$("forget").onclick = () => {
+  if (!confirm("Forget this chat on this device? (The console keeps everything.)")) return;
+  localStorage.removeItem(key("msgs")); localStorage.removeItem(key("since"));
+  for (const k of ["chat.topic", "chat.key", "chat.name", "chat.server"]) localStorage.removeItem(k);
+  location.hash = ""; location.reload();
+};
+$("codeBtn").onclick = () => {
+  const v = $("codeInput").value.trim();
+  const p = new URLSearchParams((v.split("#")[1] || v).replace(/^\?/, ""));
+  if (validTopic(p.get("t") || "") && validKey(p.get("k") || "")) {
+    topic = p.get("t"); chatKey = p.get("k"); if (p.get("n")) them = p.get("n");
+    openChat();
+  } else alert("That doesn't look like your chat link. It ends in #t=…&k=…");
+};
+
+// start
+let ready = validTopic(topic) && validKey(chatKey) && !!(window.crypto && crypto.subtle);
+if (ready) openChat();
+else {
+  $("setup").hidden = false; $("list").hidden = true; $("composer").hidden = true; $("status").textContent = "Not set up";
+  if (!(window.crypto && crypto.subtle)) $("setup").querySelector("p").textContent = "This browser can't lock messages here. Open the page from its https:// address (or as a file on a computer).";
+}
+setInterval(() => { if (topic && aesKey && document.visibilityState === "visible") poll(); }, POLL_S * 1000);
+document.addEventListener("visibilitychange", () => { if (aesKey && document.visibilityState === "visible") poll(); });
+window.addEventListener("focus", () => { if (aesKey) poll(); });
+
+// for the laptop tests: send a pretend voice note without a microphone
+window.__test = { queueVoice, encodeWav, poll, sealText, unsealText, get msgs() { return msgs; } };
+</script>
+</body>
+</html>
